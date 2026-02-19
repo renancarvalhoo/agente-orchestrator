@@ -21,6 +21,11 @@ export class AgentRunner {
       status: 'idle',
       output: [],
       tokensUsed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      turnsUsed: 0,
+      toolCalls: 0,
+      filesModified: [],
     });
   }
 
@@ -51,6 +56,9 @@ export class AgentRunner {
     state.currentTask = task;
     state.startedAt = new Date();
     state.output = [];
+    state.turnsUsed = 0;
+    state.toolCalls = 0;
+    state.filesModified = [];
     this.activeCount++;
 
     eventBus.emitAgentEvent('agent:spawn', agentId, {
@@ -122,17 +130,36 @@ export class AgentRunner {
                   text: b.text.slice(0, 200),
                 });
               }
+              if (b.type === 'tool_use') {
+                state.toolCalls++;
+                const toolName = b.name as string;
+                eventBus.emitAgentEvent('agent:tool', state.config.id, {
+                  tool: toolName,
+                });
+
+                // Track file modifications
+                if (['Write', 'Edit'].includes(toolName) && typeof b.input === 'object' && b.input !== null) {
+                  const input = b.input as Record<string, unknown>;
+                  const filePath = input.file_path as string | undefined;
+                  if (filePath && !state.filesModified.includes(filePath)) {
+                    state.filesModified.push(filePath);
+                  }
+                }
+              }
             }
           }
+          state.turnsUsed++;
         }
 
         // Track token usage
         if (msg.type === 'result' && typeof msg.usage === 'object' && msg.usage !== null) {
           const usage = msg.usage as Record<string, number>;
-          state.tokensUsed = usage.total_tokens ?? 0;
+          state.tokensUsed = (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0);
+          state.inputTokens = usage.input_tokens ?? 0;
+          state.outputTokens = usage.output_tokens ?? 0;
         }
       }
-    } catch (sdkError) {
+    } catch {
       // Fallback: use claude CLI directly via subprocess
       const result = await this.executeWithCLI(state, task, workingDirectory);
       return result;
@@ -173,6 +200,7 @@ export class AgentRunner {
         const text = data.toString();
         chunks.push(text);
         state.output.push(text);
+        state.turnsUsed++;
         eventBus.emitAgentEvent('agent:output', state.config.id, {
           text: text.slice(0, 200),
         });
@@ -180,7 +208,6 @@ export class AgentRunner {
 
       proc.stderr?.on('data', (data: Buffer) => {
         const text = data.toString();
-        // stderr might contain progress info, not necessarily errors
         eventBus.emitAgentEvent('agent:output', state.config.id, {
           text: `[stderr] ${text.slice(0, 200)}`,
         });

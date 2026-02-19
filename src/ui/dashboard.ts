@@ -7,7 +7,7 @@ import chalk from 'chalk';
 import type { OrchestratorEngine } from '../orchestrator/engine.js';
 import type { OrchestratorEvent } from '../types.js';
 import { eventBus } from '../orchestrator/event-bus.js';
-import { renderAgentTree, renderTaskSummary, renderAgentOutput } from './tree-view.js';
+import { renderAgentTree, renderTaskSummary, renderAgentOutputPanel } from './tree-view.js';
 
 export class Dashboard {
   private engine: OrchestratorEngine;
@@ -122,7 +122,7 @@ export class Dashboard {
     if (activeAgents.length > 0) {
       sections.push(chalk.bold.white('  Live Agents'));
       for (const agent of activeAgents.slice(0, 3)) {
-        sections.push(renderAgentOutput(agent));
+        sections.push(renderAgentOutputPanel(agent));
       }
       sections.push('');
     }

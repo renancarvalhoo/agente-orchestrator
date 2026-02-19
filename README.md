@@ -1,18 +1,18 @@
 # Agente Orchestrator
 
-A hierarchical AI agent orchestrator for Claude Code that simulates a real development team.
+A hierarchical AI agent orchestrator for Claude Code that simulates a real development team with a web-based dashboard.
 
 ```
-CTO Agent
-├── Tech Lead
-│   ├── Developer
-│   ├── Architect
-│   └── Code Reviewer
-├── QA Lead
-│   ├── Tester
-│   └── UAT Specialist
-└── Research Lead
-    └── Researcher
+CTO Agent (opus)
+├── Tech Lead (sonnet)
+│   ├── Developer (sonnet)
+│   ├── Architect (opus)
+│   └── Code Reviewer (sonnet)
+├── QA Lead (sonnet)
+│   ├── Tester (sonnet)
+│   └── UAT Specialist (sonnet)
+└── Research Lead (sonnet)
+    └── Researcher (sonnet)
 ```
 
 ## How it works
@@ -23,35 +23,60 @@ Agente Orchestrator receives a high-level objective and processes it through a r
 2. **Managers** (Tech Lead, QA Lead, Research Lead) receive their tasks and coordinate their specialists
 3. **Specialists** (Developer, Architect, Tester, etc.) execute atomic tasks in parallel
 4. Results flow back up — the CTO synthesizes everything into a final deliverable
+5. **Web Dashboard** shows all of this in real-time in your browser
 
 Each agent runs as an independent Claude instance via the Claude Agent SDK, with its own system prompt, tool access, and context window.
 
-## Installation
+## Quick Start
 
 ```bash
 npm install
 npm run build
+
+# Start the web dashboard
+npx agente serve "Build a REST API with authentication" --open
+
+# Open http://localhost:3000 in your browser
 ```
 
-## Usage
+## Web Dashboard
 
-### As a CLI tool
+The dashboard provides a real-time view of the orchestration:
+
+- **Agent Hierarchy** — Interactive tree showing all agents, their status, model, and current task. Click any agent to see its full output.
+- **Agent Detail** — When you click an agent, see its terminal output, token usage, tool calls, files modified, and current task.
+- **Task Panel** — Progress bar and list of all tasks with status, priority, and assignee.
+- **Event Log** — Live stream of all orchestration events.
+- **Real-time Updates** — WebSocket connection pushes updates as they happen.
+
+### Running the Dashboard
 
 ```bash
-# Run the full team on an objective
-npx agente run "Build a REST API with user authentication"
+# Start server (dashboard at http://localhost:3000)
+npx agente serve
+
+# Start with an objective
+npx agente serve "Refactor the payment module"
+
+# Custom port + auto-open browser
+npx agente serve --port 8080 --open
 
 # Use a specific team preset
-npx agente run --team research "Evaluate database options for our project"
-
-# Generate a plan without executing
-npx agente plan "Refactor the payment module"
-
-# List available teams
-npx agente teams
+npx agente serve --team research "Evaluate database options"
 ```
 
-### As a Claude Code plugin
+## Terminal Mode
+
+For headless / CI environments:
+
+```bash
+npx agente run "Build a REST API with user authentication"
+npx agente run --team research "Evaluate database options"
+```
+
+## Claude Code Integration
+
+### As a Claude Code Plugin
 
 Install the agents directly into your project's `.claude/agents/` directory:
 
@@ -90,10 +115,23 @@ claude --agents "$(npx agente agents-json)"
 
 | Preset | Agents | Use case |
 |--------|--------|----------|
-| `full` | All roles (CTO + 3 managers + 6 specialists) | Complex projects needing full team |
-| `research` | Researcher, Architect | Technical investigation and evaluation |
+| `full` | All roles (CTO + 3 managers + 6 specialists) | Complex projects |
+| `research` | Researcher, Architect | Technical investigation |
 | `implementation` | Developer, Architect, Code Reviewer | Building features |
 | `review` | Tester, UAT, Code Reviewer | Quality assurance |
+
+## API Endpoints
+
+When running `agente serve`, the following REST endpoints are available:
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/health` | Health check |
+| `GET /api/status` | Current orchestration status, phase, task summary |
+| `GET /api/agents` | List all agents with status |
+| `GET /api/agents/detail?id=X` | Full detail for a specific agent (output, stats) |
+| `GET /api/tasks` | List all tasks with status |
+| `GET /api/events` | Recent event log |
 
 ## Architecture
 
@@ -108,28 +146,20 @@ src/
 │   ├── task-manager.ts            # Task lifecycle and dependency tracking
 │   ├── agent-runner.ts            # Agent spawning via Claude Agent SDK
 │   └── event-bus.ts               # Inter-component event system
+├── server/
+│   ├── index.ts                   # HTTP + WebSocket server
+│   └── api.ts                     # REST API endpoints
+├── web/
+│   ├── index.html                 # Dashboard HTML
+│   ├── app.css                    # Dark terminal theme
+│   └── app.js                     # Client JS with WebSocket
 ├── ui/
 │   ├── tree-view.ts               # Terminal tree visualization
-│   └── dashboard.ts               # Live dashboard with event log
+│   └── dashboard.ts               # Terminal dashboard (for CLI mode)
 └── integration/
     ├── claude-code-plugin.ts      # .claude/agents/ file generation
     └── sdk-bridge.ts              # Programmatic SDK interface
 ```
-
-## Agent Roles
-
-| Role | Tier | Model | Description |
-|------|------|-------|-------------|
-| CTO | Executive | Opus | Decomposes objectives, delegates, synthesizes results |
-| Tech Lead | Manager | Sonnet | Manages developers, architects, code reviewers |
-| QA Lead | Manager | Sonnet | Manages testers and UAT specialists |
-| Research Lead | Manager | Sonnet | Manages researchers |
-| Developer | Specialist | Sonnet | Writes code, implements features |
-| Architect | Specialist | Opus | Designs architecture, evaluates approaches |
-| Tester | Specialist | Sonnet | Writes/runs tests, finds edge cases |
-| Researcher | Specialist | Sonnet | Investigates technologies, evaluates options |
-| UAT | Specialist | Sonnet | Validates requirements, tests from user perspective |
-| Code Reviewer | Specialist | Sonnet | Reviews code for quality and security |
 
 ## Requirements
 

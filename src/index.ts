@@ -7,15 +7,16 @@
  * Integrates with Claude Code via the Claude Agent SDK.
  *
  * Usage:
- *   agente run "Build a REST API with authentication"
- *   agente run --team research "Evaluate database options for our project"
- *   agente plan "Refactor the payment module"
- *   agente status
+ *   agente serve                                  — Start web dashboard server
+ *   agente run "Build a REST API"                 — Run team on objective (terminal mode)
+ *   agente run --team research "Evaluate options"  — Use a specific team preset
+ *   agente install                                — Install agents into .claude/agents/
  */
 
 import { Command } from 'commander';
 import chalk from 'chalk';
 import { OrchestratorEngine } from './orchestrator/engine.js';
+import { OrchestratorServer } from './server/index.js';
 import { Dashboard } from './ui/dashboard.js';
 import { eventBus } from './orchestrator/event-bus.js';
 import { installAgents, uninstallAgents, generateAgentsJSON } from './integration/claude-code-plugin.js';
@@ -54,9 +55,96 @@ function createProgram(): Command {
     )
     .version('0.1.0');
 
+  // ─── serve: Start web dashboard server ────────────────────────────
+
+  program
+    .command('serve')
+    .description('Start the web dashboard server (accessible in the browser)')
+    .argument('[objective]', 'Optional objective to start immediately')
+    .option('-p, --port <number>', 'Server port', '3000')
+    .option('-t, --team <preset>', 'Team preset', 'full')
+    .option('-d, --dir <directory>', 'Working directory', process.cwd())
+    .option('-c, --concurrency <number>', 'Max concurrent agents', '5')
+    .option('--open', 'Open browser automatically')
+    .action(async (objective: string | undefined, options: {
+      port: string;
+      team: string;
+      dir: string;
+      concurrency: string;
+      open: boolean;
+    }) => {
+      const port = parseInt(options.port, 10);
+      const server = new OrchestratorServer(port);
+
+      await server.start();
+
+      console.log(chalk.bold.cyanBright('\n  ╔══════════════════════════════════════════╗'));
+      console.log(chalk.bold.cyanBright('  ║  AGENTE ORCHESTRATOR — Dashboard         ║'));
+      console.log(chalk.bold.cyanBright('  ╚══════════════════════════════════════════╝'));
+      console.log('');
+      console.log(chalk.white(`  Dashboard: `) + chalk.bold.underline.cyanBright(`http://localhost:${port}`));
+      console.log(chalk.white(`  API:       `) + chalk.gray(`http://localhost:${port}/api/status`));
+      console.log(chalk.white(`  WebSocket: `) + chalk.gray(`ws://localhost:${port}`));
+      console.log('');
+
+      if (options.open) {
+        const { exec } = await import('child_process');
+        const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
+        exec(`${cmd} http://localhost:${port}`);
+      }
+
+      // If objective provided, start orchestration immediately
+      if (objective) {
+        const preset = TEAM_PRESETS[options.team] ?? TEAM_PRESETS.full!;
+        const teamConfig: TeamConfig = {
+          ...preset,
+          objective,
+          workingDirectory: options.dir,
+          maxConcurrentAgents: parseInt(options.concurrency, 10),
+        };
+
+        const engine = new OrchestratorEngine(teamConfig);
+        server.setEngine(engine, teamConfig);
+
+        console.log(chalk.white(`  Objective: ${objective}`));
+        console.log(chalk.gray(`  Team: ${teamConfig.name}`));
+        console.log(chalk.gray(`  Working directory: ${teamConfig.workingDirectory}`));
+        console.log('');
+
+        try {
+          server.setPhase({ name: 'Planning', description: 'CTO analyzing objective', number: 1, total: 4 });
+          await engine.execute(objective);
+          server.setRunning(false);
+
+          console.log(chalk.greenBright('\n  Orchestration complete!'));
+          console.log(chalk.gray('  Check the dashboard for full results.\n'));
+          console.log(chalk.gray('  Server still running. Press Ctrl+C to stop.\n'));
+        } catch (error) {
+          server.setRunning(false);
+          console.error(chalk.red(`\n  Error: ${error instanceof Error ? error.message : error}`));
+        }
+      } else {
+        console.log(chalk.gray('  Server running. Waiting for objectives via API or WebSocket.'));
+        console.log(chalk.gray('  Press Ctrl+C to stop.\n'));
+      }
+
+      // Keep alive
+      const shutdown = () => {
+        console.log(chalk.yellow('\n  Shutting down server...'));
+        server.stop();
+        eventBus.emit('shutdown');
+        process.exit(0);
+      };
+
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    });
+
+  // ─── run: Terminal-only execution ─────────────────────────────────
+
   program
     .command('run')
-    .description('Run the agent team on an objective')
+    .description('Run the agent team on an objective (terminal mode)')
     .argument('<objective>', 'The objective for the team to accomplish')
     .option('-t, --team <preset>', 'Team preset (full, research, implementation, review)', 'full')
     .option('-d, --dir <directory>', 'Working directory', process.cwd())
@@ -98,7 +186,6 @@ function createProgram(): Command {
         dashboard.start();
       }
 
-      // Handle graceful shutdown
       const shutdown = () => {
         console.log(chalk.yellow('\n  Shutting down...'));
         dashboard.stop();
@@ -125,35 +212,7 @@ function createProgram(): Command {
       }
     });
 
-  program
-    .command('plan')
-    .description('Generate an execution plan without running it')
-    .argument('<objective>', 'The objective to plan for')
-    .option('-d, --dir <directory>', 'Working directory', process.cwd())
-    .action(async (objective: string, options: { dir: string }) => {
-      console.log(chalk.bold.white('\n  Agente Orchestrator — Plan Mode'));
-      console.log(chalk.white(`\n  Objective: ${objective}\n`));
-
-      const teamConfig: TeamConfig = {
-        name: 'Planning Team',
-        objective,
-        workingDirectory: options.dir,
-        agents: [],
-        maxConcurrentAgents: 1,
-      };
-
-      const engine = new OrchestratorEngine(teamConfig);
-
-      try {
-        // Only run the CTO planning phase
-        const result = await engine.execute(objective);
-        console.log(chalk.bold.white('\n  ── Execution Plan ──\n'));
-        console.log(result);
-      } catch (error) {
-        console.error(chalk.red(`\n  Error: ${error instanceof Error ? error.message : error}`));
-        process.exit(1);
-      }
-    });
+  // ─── Other commands ───────────────────────────────────────────────
 
   program
     .command('teams')
@@ -176,7 +235,7 @@ function createProgram(): Command {
 
       const files = installAgents(options.dir);
       for (const file of files) {
-        console.log(chalk.green(`  ✓ ${file}`));
+        console.log(chalk.green(`  + ${file}`));
       }
 
       console.log(chalk.gray(`\n  ${files.length} agents installed.`));
@@ -193,7 +252,7 @@ function createProgram(): Command {
         console.log(chalk.gray('\n  No agents found to remove.\n'));
       } else {
         for (const file of files) {
-          console.log(chalk.yellow(`  ✗ Removed: ${file}`));
+          console.log(chalk.yellow(`  - Removed: ${file}`));
         }
         console.log(chalk.gray(`\n  ${files.length} agents removed.\n`));
       }

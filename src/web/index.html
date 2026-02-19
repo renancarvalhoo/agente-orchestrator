@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agente Orchestrator</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <!-- Header -->
+  <header id="header">
+    <div class="header-left">
+      <h1>AGENTE <span class="accent">ORCHESTRATOR</span></h1>
+      <span class="version">v0.1.0</span>
+    </div>
+    <div class="header-center">
+      <div class="objective" id="objective">Waiting for objective...</div>
+      <div class="team-info" id="teamInfo">No team active</div>
+    </div>
+    <div class="header-right">
+      <div class="status-badge" id="statusBadge">OFFLINE</div>
+      <div class="elapsed" id="elapsed">00:00</div>
+    </div>
+  </header>
+
+  <!-- Phase Indicator -->
+  <div class="phase-bar" id="phaseBar">
+    <div class="phase-dots" id="phaseDots"></div>
+    <div class="phase-label" id="phaseLabel">Initializing...</div>
+  </div>
+
+  <!-- Main Content -->
+  <div class="main-layout">
+    <!-- Left Panel: Agent Tree -->
+    <div class="panel agent-tree-panel">
+      <div class="panel-header">
+        <span class="panel-icon">&#9670;</span> AGENT HIERARCHY
+        <span class="agent-count" id="agentCount">0 agents</span>
+      </div>
+      <div class="panel-content" id="agentTree">
+        <div class="empty-state">Waiting for agents to spawn...</div>
+      </div>
+    </div>
+
+    <!-- Right Side -->
+    <div class="right-panels">
+      <!-- Agent Detail Panel (shown when clicking an agent) -->
+      <div class="panel agent-detail-panel" id="agentDetailPanel" style="display:none;">
+        <div class="panel-header">
+          <span class="panel-icon">&#9671;</span> <span id="detailAgentName">Agent Detail</span>
+          <button class="close-btn" id="closeDetailBtn">&times;</button>
+        </div>
+        <div class="panel-content">
+          <div class="detail-meta" id="detailMeta"></div>
+          <div class="detail-task" id="detailTask"></div>
+          <div class="detail-stats" id="detailStats"></div>
+          <div class="terminal-output" id="detailOutput">
+            <div class="terminal-header">Terminal Output</div>
+            <div class="terminal-body" id="terminalBody"></div>
+          </div>
+          <div class="detail-files" id="detailFiles"></div>
+        </div>
+      </div>
+
+      <!-- Task Summary Panel -->
+      <div class="panel task-panel">
+        <div class="panel-header">
+          <span class="panel-icon">&#9744;</span> TASKS
+          <span class="task-count" id="taskCount">0 tasks</span>
+        </div>
+        <div class="progress-bar-container" id="progressBar">
+          <div class="progress-bar-fill" id="progressFill"></div>
+          <span class="progress-label" id="progressLabel">0%</span>
+        </div>
+        <div class="task-stats" id="taskStats"></div>
+        <div class="panel-content task-list" id="taskList">
+          <div class="empty-state">No tasks yet</div>
+        </div>
+      </div>
+
+      <!-- Event Log Panel -->
+      <div class="panel event-panel">
+        <div class="panel-header">
+          <span class="panel-icon">&#9776;</span> EVENT LOG
+          <span class="event-count" id="eventCount">0 events</span>
+        </div>
+        <div class="panel-content event-log" id="eventLog">
+          <div class="empty-state">Waiting for events...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Footer Stats -->
+  <footer id="footer">
+    <div class="footer-stat">
+      <span class="stat-label">Agents</span>
+      <span class="stat-value" id="footerAgents">0</span>
+    </div>
+    <div class="footer-stat">
+      <span class="stat-label">Active</span>
+      <span class="stat-value accent" id="footerActive">0</span>
+    </div>
+    <div class="footer-stat">
+      <span class="stat-label">Done</span>
+      <span class="stat-value success" id="footerDone">0</span>
+    </div>
+    <div class="footer-stat">
+      <span class="stat-label">Failed</span>
+      <span class="stat-value danger" id="footerFailed">0</span>
+    </div>
+    <div class="footer-stat">
+      <span class="stat-label">Total Tokens</span>
+      <span class="stat-value" id="footerTokens">0</span>
+    </div>
+    <div class="footer-stat">
+      <span class="stat-label">WebSocket</span>
+      <span class="stat-value" id="footerWs">disconnected</span>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

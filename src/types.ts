@@ -27,6 +27,7 @@ export interface AgentConfig {
   role: AgentRole;
   tier: AgentTier;
   name: string;
+  label: string;
   description: string;
   systemPrompt: string;
   tools: string[];
@@ -43,6 +44,11 @@ export interface AgentState {
   startedAt?: Date;
   completedAt?: Date;
   tokensUsed: number;
+  inputTokens: number;
+  outputTokens: number;
+  turnsUsed: number;
+  toolCalls: number;
+  filesModified: string[];
   error?: string;
 }
 
@@ -78,12 +84,14 @@ export interface OrchestratorEvent {
     | 'agent:output'
     | 'agent:complete'
     | 'agent:error'
+    | 'agent:tool'
     | 'task:created'
     | 'task:assigned'
     | 'task:completed'
     | 'task:failed'
     | 'system:info'
-    | 'system:error';
+    | 'system:error'
+    | 'system:phase';
   agentId?: string;
   taskId?: string;
   data: unknown;
@@ -111,4 +119,11 @@ export interface ExecutionPlan {
   objective: string;
   tasks: PlanNode[];
   estimatedAgents: number;
+}
+
+export interface PhaseInfo {
+  name: string;
+  description: string;
+  number: number;
+  total: number;
 }
