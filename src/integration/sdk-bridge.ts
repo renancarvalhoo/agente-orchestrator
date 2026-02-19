@@ -6,16 +6,13 @@
  *
  * ```typescript
  * import { query } from '@anthropic-ai/claude-agent-sdk';
- * import { createTeamAgents } from 'agente-orchestrator';
+ * import { createTeamAgents } from './integration/sdk-bridge.js';
  *
  * const agents = createTeamAgents();
  *
  * for await (const msg of query({
  *   prompt: 'Build a REST API with authentication',
- *   options: {
- *     agents,
- *     allowedTools: ['Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep', 'Task'],
- *   },
+ *   options: { agents },
  * })) {
  *   console.log(msg);
  * }

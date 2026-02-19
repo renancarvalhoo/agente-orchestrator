@@ -2,7 +2,14 @@
  * HTTP + WebSocket server for the Agente Orchestrator web dashboard.
  *
  * Serves the web UI and provides real-time updates via WebSocket.
- * Claude Code communicates with this server to orchestrate agents.
+ *
+ * Security improvements:
+ * - CORS restricted to localhost
+ * - CSP header
+ * - WebSocket origin validation
+ * - Message validation
+ * - Static file caching at startup
+ * - Trailing-edge throttle for state broadcasts
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
@@ -27,12 +34,23 @@ export interface ServerState {
   eventLog: Array<{ type: string; data: unknown; timestamp: string }>;
 }
 
+/** Cache static files at startup to avoid blocking readFileSync on every request */
+interface FileCache {
+  content: string;
+  contentType: string;
+}
+
 export class OrchestratorServer {
   private httpServer: ReturnType<typeof createServer>;
   private wss: WebSocketServer;
   private clients = new Set<WebSocket>();
   private state: ServerState;
   private port: number;
+  private fileCache = new Map<string, FileCache>();
+
+  // Trailing-edge throttle state
+  private lastBroadcast = 0;
+  private pendingBroadcast: ReturnType<typeof setTimeout> | null = null;
 
   constructor(port = 3000) {
     this.port = port;
@@ -45,10 +63,20 @@ export class OrchestratorServer {
       eventLog: [],
     };
 
+    // Pre-cache static files
+    this.cacheStaticFiles();
+
     this.httpServer = createServer((req, res) => this.handleHttp(req, res));
     this.wss = new WebSocketServer({ server: this.httpServer });
 
-    this.wss.on('connection', (ws) => {
+    this.wss.on('connection', (ws, req) => {
+      // Validate origin (localhost only)
+      const origin = req.headers.origin ?? '';
+      if (origin && !this.isLocalOrigin(origin)) {
+        ws.close(1008, 'Origin not allowed');
+        return;
+      }
+
       this.clients.add(ws);
 
       // Send current full state on connect
@@ -59,7 +87,13 @@ export class OrchestratorServer {
 
       ws.on('message', (data) => {
         try {
+          // Limit message size (64KB)
+          if (data.toString().length > 65536) {
+            ws.send(JSON.stringify({ type: 'error', data: 'Message too large' }));
+            return;
+          }
           const msg = JSON.parse(data.toString()) as { action: string; payload?: unknown };
+          if (typeof msg.action !== 'string') return;
           this.handleWsMessage(ws, msg);
         } catch {
           // ignore malformed messages
@@ -96,6 +130,32 @@ export class OrchestratorServer {
     });
   }
 
+  private isLocalOrigin(origin: string): boolean {
+    try {
+      const url = new URL(origin);
+      return url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+    } catch {
+      return false;
+    }
+  }
+
+  private cacheStaticFiles(): void {
+    const webDir = join(__dirname, '..', 'web');
+    const files: Record<string, string> = {
+      'index.html': 'text/html',
+      'app.css': 'text/css',
+      'app.js': 'application/javascript',
+    };
+    for (const [filename, contentType] of Object.entries(files)) {
+      try {
+        const content = readFileSync(join(webDir, filename), 'utf-8');
+        this.fileCache.set(filename, { content, contentType });
+      } catch {
+        // File not found at startup — will serve 404
+      }
+    }
+  }
+
   async start(): Promise<void> {
     return new Promise((resolve) => {
       this.httpServer.listen(this.port, () => {
@@ -107,6 +167,10 @@ export class OrchestratorServer {
   }
 
   stop(): void {
+    if (this.pendingBroadcast) {
+      clearTimeout(this.pendingBroadcast);
+      this.pendingBroadcast = null;
+    }
     this.wss.close();
     this.httpServer.close();
   }
@@ -130,16 +194,28 @@ export class OrchestratorServer {
 
   setRunning(running: boolean): void {
     this.state.isRunning = running;
+    // Force immediate broadcast for final state changes
+    this.lastBroadcast = 0;
     this.broadcastState();
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? '/', `http://localhost:${this.port}`);
 
-    // CORS headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    // CORS headers — restricted to localhost
+    const origin = req.headers.origin ?? '';
+    if (this.isLocalOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', `http://localhost:${this.port}`);
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    // Security headers
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* wss://localhost:*; font-src 'self'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(200);
@@ -153,26 +229,25 @@ export class OrchestratorServer {
       return;
     }
 
-    // Serve static web files
+    // Serve static web files from cache
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      this.serveFile(res, 'index.html', 'text/html');
+      this.serveFile(res, 'index.html');
     } else if (url.pathname === '/app.css') {
-      this.serveFile(res, 'app.css', 'text/css');
+      this.serveFile(res, 'app.css');
     } else if (url.pathname === '/app.js') {
-      this.serveFile(res, 'app.js', 'application/javascript');
+      this.serveFile(res, 'app.js');
     } else {
       res.writeHead(404);
       res.end('Not found');
     }
   }
 
-  private serveFile(res: ServerResponse, filename: string, contentType: string): void {
-    try {
-      const filePath = join(__dirname, '..', 'web', filename);
-      const content = readFileSync(filePath, 'utf-8');
-      res.writeHead(200, { 'Content-Type': contentType });
-      res.end(content);
-    } catch {
+  private serveFile(res: ServerResponse, filename: string): void {
+    const cached = this.fileCache.get(filename);
+    if (cached) {
+      res.writeHead(200, { 'Content-Type': cached.contentType });
+      res.end(cached.content);
+    } else {
       res.writeHead(404);
       res.end('File not found');
     }
@@ -188,8 +263,9 @@ export class OrchestratorServer {
         break;
 
       case 'getAgentOutput': {
-        const agentId = (msg.payload as { agentId: string })?.agentId;
-        if (agentId && this.state.engine) {
+        const payload = msg.payload as Record<string, unknown> | undefined;
+        const agentId = typeof payload?.agentId === 'string' ? payload.agentId : null;
+        if (agentId && agentId.length <= 100 && this.state.engine) {
           const agent = this.state.engine.getAgentRunner().getAgent(agentId);
           if (agent) {
             ws.send(JSON.stringify({
@@ -319,15 +395,27 @@ export class OrchestratorServer {
     const data = JSON.stringify(msg);
     for (const client of this.clients) {
       if (client.readyState === WebSocket.OPEN) {
-        client.send(data);
+        // Check buffered amount to avoid backpressure
+        if (client.bufferedAmount < 1024 * 1024) {
+          client.send(data);
+        }
       }
     }
   }
 
-  private lastBroadcast = 0;
+  /** Trailing-edge throttle: ensures the final state update is always sent */
   private broadcastState(): void {
     const now = Date.now();
-    if (now - this.lastBroadcast < 500) return; // Throttle to 2 updates/sec
+    if (now - this.lastBroadcast < 500) {
+      // Schedule a deferred broadcast if one isn't already pending
+      if (!this.pendingBroadcast) {
+        this.pendingBroadcast = setTimeout(() => {
+          this.pendingBroadcast = null;
+          this.broadcastState();
+        }, 500);
+      }
+      return;
+    }
     this.lastBroadcast = now;
 
     this.broadcast({

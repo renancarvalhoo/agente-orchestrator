@@ -128,9 +128,10 @@ function createProgram(): Command {
         console.log(chalk.gray('  Press Ctrl+C to stop.\n'));
       }
 
-      // Keep alive
+      // Keep alive — abort agents and clean up on shutdown
       const shutdown = () => {
         console.log(chalk.yellow('\n  Shutting down server...'));
+        if (server.getState().engine) server.getState().engine!.abort();
         server.stop();
         eventBus.emit('shutdown');
         process.exit(0);
@@ -188,6 +189,7 @@ function createProgram(): Command {
 
       const shutdown = () => {
         console.log(chalk.yellow('\n  Shutting down...'));
+        engine.abort();
         dashboard.stop();
         eventBus.emit('shutdown');
         process.exit(0);

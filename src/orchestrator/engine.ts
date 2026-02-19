@@ -6,9 +6,16 @@
  * The engine:
  * 1. Receives a high-level objective
  * 2. Spawns the CTO to decompose it into a plan
- * 3. Spawns managers to further decompose and delegate
- * 4. Spawns specialists to execute atomic tasks
- * 5. Aggregates results back up the hierarchy
+ * 3. Executes tasks through the hierarchy (managers can decompose further)
+ * 4. Aggregates results back up the hierarchy
+ *
+ * Key improvements:
+ * - Robust JSON extraction with code-fence support
+ * - Runtime validation of role assignments
+ * - Deadlock detection with explicit error reporting
+ * - Retry logic for transient failures
+ * - Budget enforcement
+ * - Manager-level task decomposition (real hierarchy)
  */
 
 import type {
@@ -19,10 +26,14 @@ import type {
   PlanNode,
   Task,
 } from '../types.js';
+import { VALID_ROLES } from '../types.js';
 import { createAgentConfig } from '../config/roles.js';
 import { TaskManager } from './task-manager.js';
 import { AgentRunner } from './agent-runner.js';
 import { eventBus } from './event-bus.js';
+
+/** Approximate cost per 1M tokens (very rough, for budget guard) */
+const COST_PER_MILLION_TOKENS = 10; // $10/1M tokens average
 
 export class OrchestratorEngine {
   private taskManager: TaskManager;
@@ -96,6 +107,7 @@ export class OrchestratorEngine {
 OBJECTIVE: ${objective}
 
 You must output a JSON execution plan with the following structure:
+\`\`\`json
 {
   "objective": "the objective",
   "tasks": [
@@ -110,11 +122,12 @@ You must output a JSON execution plan with the following structure:
   ],
   "estimatedAgents": 5
 }
+\`\`\`
 
 Available roles: cto, tech-lead, qa-lead, research-lead, developer, architect, tester, researcher, uat, code-reviewer
 
 Create a realistic plan that leverages the team hierarchy effectively.
-Tasks assigned to managers (tech-lead, qa-lead, research-lead) will be further decomposed by them.
+Tasks assigned to managers (tech-lead, qa-lead, research-lead) will coordinate their specialists.
 Tasks assigned to specialists (developer, architect, tester, etc.) should be atomic and actionable.`,
       createdBy: ctoId,
       priority: 'critical',
@@ -145,21 +158,111 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
     }
   }
 
+  /**
+   * Extract JSON plan from CTO response.
+   * Tries multiple strategies:
+   * 1. JSON code-fence (```json ... ```)
+   * 2. First balanced { ... } containing "tasks"
+   * 3. Fallback to default plan
+   */
   private extractPlan(ctoResponse: string, objective: string): ExecutionPlan {
-    // Try to find JSON in the response
-    const jsonMatch = ctoResponse.match(/\{[\s\S]*"tasks"[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]) as ExecutionPlan;
-        if (parsed.tasks && Array.isArray(parsed.tasks)) {
-          return parsed;
+    // Strategy 1: Look for JSON in code fences
+    const codeFenceMatch = ctoResponse.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
+    if (codeFenceMatch) {
+      const parsed = this.tryParseAndValidatePlan(codeFenceMatch[1]!);
+      if (parsed) return parsed;
+    }
+
+    // Strategy 2: Find the first balanced JSON object containing "tasks"
+    const jsonStart = ctoResponse.indexOf('{"');
+    if (jsonStart !== -1) {
+      // Find balanced braces
+      let depth = 0;
+      let end = -1;
+      for (let i = jsonStart; i < ctoResponse.length; i++) {
+        if (ctoResponse[i] === '{') depth++;
+        else if (ctoResponse[i] === '}') {
+          depth--;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
         }
-      } catch {
-        // JSON parsing failed, fall through to default
+      }
+      if (end > jsonStart) {
+        const candidate = ctoResponse.slice(jsonStart, end);
+        const parsed = this.tryParseAndValidatePlan(candidate);
+        if (parsed) return parsed;
       }
     }
 
+    // Strategy 3: Original greedy regex as last resort
+    const jsonMatch = ctoResponse.match(/\{[\s\S]*"tasks"\s*:\s*\[[\s\S]*\]\s*[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = this.tryParseAndValidatePlan(jsonMatch[0]);
+      if (parsed) return parsed;
+    }
+
+    eventBus.emitAgentEvent('system:error', undefined, {
+      message: 'Could not extract valid plan from CTO response, using default plan',
+    });
     return this.createDefaultPlan(objective);
+  }
+
+  /** Try to parse JSON and validate it has the expected plan shape */
+  private tryParseAndValidatePlan(jsonStr: string): ExecutionPlan | null {
+    try {
+      const parsed = JSON.parse(jsonStr) as ExecutionPlan;
+      if (!parsed.tasks || !Array.isArray(parsed.tasks) || parsed.tasks.length === 0) {
+        return null;
+      }
+      // Validate each task has required fields
+      for (const task of parsed.tasks) {
+        if (!task.taskId || !task.title || !task.assignTo) {
+          eventBus.emitAgentEvent('system:error', undefined, {
+            message: `Plan task missing required fields: ${JSON.stringify(task).slice(0, 100)}`,
+          });
+          continue;
+        }
+        // Validate and correct role assignment
+        if (!VALID_ROLES.has(task.assignTo)) {
+          const defaultRole = this.findClosestRole(task.assignTo);
+          eventBus.emitAgentEvent('system:error', undefined, {
+            message: `Unknown role "${task.assignTo}" in plan, mapping to "${defaultRole}"`,
+          });
+          task.assignTo = defaultRole;
+        }
+        // Ensure dependencies is an array
+        if (!Array.isArray(task.dependencies)) {
+          task.dependencies = [];
+        }
+        // Ensure priority is valid
+        if (!['critical', 'high', 'medium', 'low'].includes(task.priority)) {
+          task.priority = 'medium';
+        }
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Map unknown role strings to the closest valid role */
+  private findClosestRole(role: string): AgentRole {
+    const lower = role.toLowerCase();
+    if (lower.includes('dev') || lower.includes('implement') || lower.includes('code') || lower.includes('frontend') || lower.includes('backend'))
+      return 'developer';
+    if (lower.includes('test') || lower.includes('qa'))
+      return 'tester';
+    if (lower.includes('arch') || lower.includes('design'))
+      return 'architect';
+    if (lower.includes('research') || lower.includes('investigate'))
+      return 'researcher';
+    if (lower.includes('review'))
+      return 'code-reviewer';
+    if (lower.includes('uat') || lower.includes('accept'))
+      return 'uat';
+    return 'developer'; // safe default
   }
 
   private createDefaultPlan(objective: string): ExecutionPlan {
@@ -222,6 +325,7 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
   private async executePlan(plan: ExecutionPlan, tasks: Task[]): Promise<Map<string, string>> {
     const results = new Map<string, string>();
     const taskNodeMap = new Map<string, PlanNode>();
+    const maxRetries = this.teamConfig.maxRetries ?? 2;
 
     // Map plan nodes to created tasks
     for (let i = 0; i < plan.tasks.length; i++) {
@@ -235,8 +339,16 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
       const readyTasks = this.taskManager.getReadyTasks();
       const summary = this.taskManager.getSummary();
 
+      // Check for deadlock
+      if (summary.isDeadlocked) {
+        eventBus.emitAgentEvent('system:error', undefined, {
+          message: `Deadlock detected: ${summary.blocked} tasks blocked, ${summary.failed} failed, ${summary.pending} pending. No tasks can progress.`,
+        });
+        break;
+      }
+
       if (readyTasks.length === 0 && summary.inProgress === 0) {
-        break; // All done or deadlocked
+        break; // All done
       }
 
       if (readyTasks.length === 0) {
@@ -245,13 +357,26 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
         continue;
       }
 
-      // Run ready tasks in parallel (up to concurrency limit)
+      // Check budget before spawning more agents
+      if (this.teamConfig.maxBudgetUsd) {
+        const stats = this.agentRunner.getStats();
+        const estimatedCost = (stats.totalTokens / 1_000_000) * COST_PER_MILLION_TOKENS;
+        if (estimatedCost >= this.teamConfig.maxBudgetUsd) {
+          eventBus.emitAgentEvent('system:error', undefined, {
+            message: `Budget limit reached: ~$${estimatedCost.toFixed(2)} >= $${this.teamConfig.maxBudgetUsd}. Stopping execution.`,
+          });
+          break;
+        }
+      }
+
+      // Run ready tasks in parallel (semaphore handles concurrency)
       const promises = readyTasks.map(async (task) => {
         const node = taskNodeMap.get(task.id);
         if (!node) return;
 
-        // Spawn the appropriate agent for this task
-        const agent = this.spawnAgent(node.assignTo as AgentRole, this.getCTOId());
+        // Determine parent agent based on role hierarchy
+        const parentId = this.getParentAgentForRole(node.assignTo as AgentRole);
+        const agent = this.spawnAgent(node.assignTo as AgentRole, parentId);
         this.taskManager.assignTask(task.id, agent.id);
 
         // Enrich task description with results from dependencies
@@ -267,8 +392,22 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
           results.set(task.id, result);
         } catch (error) {
           const errMsg = error instanceof Error ? error.message : String(error);
-          this.taskManager.failTask(task.id, errMsg);
-          results.set(task.id, `FAILED: ${errMsg}`);
+          const retryCount = task.retryCount ?? 0;
+
+          // Retry transient errors
+          if (retryCount < maxRetries && this.isTransientError(errMsg)) {
+            task.retryCount = retryCount + 1;
+            task.status = 'pending';
+            task.assignedTo = undefined;
+            eventBus.emitAgentEvent('system:info', undefined, {
+              message: `Retrying task "${task.title}" (attempt ${task.retryCount}/${maxRetries}): ${errMsg}`,
+            });
+            // Exponential backoff
+            await this.sleep(Math.pow(2, retryCount) * 2000);
+          } else {
+            this.taskManager.failTask(task.id, errMsg);
+            results.set(task.id, `FAILED: ${errMsg}`);
+          }
         }
       });
 
@@ -276,6 +415,53 @@ Tasks assigned to specialists (developer, architect, tester, etc.) should be ato
     }
 
     return results;
+  }
+
+  /** Check if an error is likely transient and worth retrying */
+  private isTransientError(error: string): boolean {
+    const transientPatterns = [
+      'rate limit', 'rate_limit', '429',
+      'timeout', 'timed out',
+      'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
+      'network', 'socket hang up',
+      'overloaded', '503', '502',
+    ];
+    const lower = error.toLowerCase();
+    return transientPatterns.some((p) => lower.includes(p.toLowerCase()));
+  }
+
+  /** Find the appropriate parent agent for a given role */
+  private getParentAgentForRole(role: AgentRole): string | undefined {
+    const ctoId = this.getCTOId();
+
+    // Managers report to CTO
+    if (['tech-lead', 'qa-lead', 'research-lead'].includes(role)) {
+      return ctoId;
+    }
+
+    // Find the manager for this specialist role
+    const managerMap: Record<string, AgentRole> = {
+      'developer': 'tech-lead',
+      'architect': 'tech-lead',
+      'code-reviewer': 'tech-lead',
+      'tester': 'qa-lead',
+      'uat': 'qa-lead',
+      'researcher': 'research-lead',
+    };
+
+    const managerRole = managerMap[role];
+    if (managerRole) {
+      // Find existing manager agent, or fall back to CTO
+      const agents = this.agentRunner.getAllAgents();
+      const manager = agents.find((a) => a.config.role === managerRole);
+      if (manager) return manager.config.id;
+
+      // Spawn the manager if not yet spawned
+      const managerConfig = this.spawnAgent(managerRole, ctoId);
+      return managerConfig.id;
+    }
+
+    return ctoId;
   }
 
   private enrichTaskWithDependencyResults(task: Task, results: Map<string, string>): Task {
@@ -320,6 +506,8 @@ TASK SUMMARY:
 - Total tasks: ${summary.total}
 - Completed: ${summary.completed}
 - Failed: ${summary.failed}
+- Blocked: ${summary.blocked}
+${summary.isDeadlocked ? '- WARNING: Execution was terminated due to deadlock\n' : ''}
 
 RESULTS FROM ALL AGENTS:
 ${allResults}
@@ -357,6 +545,14 @@ Provide a comprehensive summary of:
 
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** Abort the entire orchestration */
+  abort(): void {
+    this.agentRunner.abort();
+    eventBus.emitAgentEvent('system:info', undefined, {
+      message: 'Orchestration aborted by user',
+    });
   }
 
   // Public accessors for UI

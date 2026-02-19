@@ -22,6 +22,13 @@ export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'b
 
 export type TaskPriority = 'critical' | 'high' | 'medium' | 'low';
 
+/** Maps short model names to full Claude model IDs */
+export const MODEL_IDS: Record<string, string> = {
+  opus: 'claude-opus-4-6',
+  sonnet: 'claude-sonnet-4-5-20250929',
+  haiku: 'claude-haiku-4-5-20251001',
+};
+
 export interface AgentConfig {
   id: string;
   role: AgentRole;
@@ -50,6 +57,8 @@ export interface AgentState {
   toolCalls: number;
   filesModified: string[];
   error?: string;
+  /** Reference to spawned child process for cleanup */
+  childProcess?: import('child_process').ChildProcess;
 }
 
 export interface Task {
@@ -66,6 +75,8 @@ export interface Task {
   createdAt: Date;
   startedAt?: Date;
   completedAt?: Date;
+  /** Number of retry attempts so far */
+  retryCount?: number;
 }
 
 export interface TeamConfig {
@@ -75,6 +86,8 @@ export interface TeamConfig {
   agents: AgentConfig[];
   maxConcurrentAgents: number;
   maxBudgetUsd?: number;
+  /** Max retries per task for transient failures (default 2) */
+  maxRetries?: number;
 }
 
 export interface OrchestratorEvent {
@@ -109,7 +122,7 @@ export interface AgentMessage {
 export interface PlanNode {
   taskId: string;
   title: string;
-  assignTo: AgentRole;
+  assignTo: string; // validated at runtime against VALID_ROLES
   dependencies: string[];
   priority: TaskPriority;
   description: string;
@@ -127,3 +140,9 @@ export interface PhaseInfo {
   number: number;
   total: number;
 }
+
+/** All valid agent role strings for runtime validation */
+export const VALID_ROLES: ReadonlySet<string> = new Set<string>([
+  'cto', 'tech-lead', 'qa-lead', 'research-lead',
+  'developer', 'architect', 'tester', 'researcher', 'uat', 'code-reviewer',
+]);

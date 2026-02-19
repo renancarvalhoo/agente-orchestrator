@@ -2,6 +2,9 @@
  * Agente Orchestrator — Web Dashboard Client
  * Connects via WebSocket for real-time updates.
  * Shows the agent hierarchy, tasks, and live output.
+ *
+ * Security: all dynamic values are escaped via escapeHtml() or textContent.
+ * UX: scroll preservation, reconnect backoff, disconnect banner, tab title updates.
  */
 
 // ─── State ───────────────────────────────────────────────────────────
@@ -22,6 +25,8 @@ let state = {
 
 let selectedAgentId = null;
 let startTimeDate = null;
+let reconnectAttempts = 0;
+const MAX_RECONNECT_DELAY = 30000;
 
 // ─── WebSocket Connection ────────────────────────────────────────────
 
@@ -30,15 +35,21 @@ function connect() {
   ws = new WebSocket(`${protocol}//${location.host}`);
 
   ws.onopen = () => {
+    reconnectAttempts = 0;
     document.getElementById('footerWs').textContent = 'connected';
     document.getElementById('footerWs').style.color = 'var(--success)';
+    hideDisconnectBanner();
   };
 
   ws.onclose = () => {
     document.getElementById('footerWs').textContent = 'disconnected';
     document.getElementById('footerWs').style.color = 'var(--danger)';
-    // Reconnect after 2s
-    setTimeout(connect, 2000);
+    showDisconnectBanner();
+
+    // Exponential backoff: 2s, 4s, 8s, 16s, cap at 30s
+    reconnectAttempts++;
+    const delay = Math.min(Math.pow(2, reconnectAttempts) * 1000, MAX_RECONNECT_DELAY);
+    setTimeout(connect, delay);
   };
 
   ws.onerror = () => {
@@ -55,6 +66,22 @@ function connect() {
   };
 }
 
+function showDisconnectBanner() {
+  let banner = document.getElementById('disconnectBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'disconnectBanner';
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:1000;padding:8px 16px;background:#d29922;color:#0d1117;text-align:center;font-weight:700;font-size:12px;letter-spacing:1px;';
+    banner.textContent = 'CONNECTION LOST — Reconnecting...';
+    document.body.prepend(banner);
+  }
+}
+
+function hideDisconnectBanner() {
+  const banner = document.getElementById('disconnectBanner');
+  if (banner) banner.remove();
+}
+
 function handleMessage(msg) {
   switch (msg.type) {
     case 'init':
@@ -62,6 +89,7 @@ function handleMessage(msg) {
       state = { ...state, ...msg.data };
       if (state.startTime) startTimeDate = new Date(state.startTime);
       render();
+      updateTabTitle();
       break;
 
     case 'event':
@@ -73,6 +101,17 @@ function handleMessage(msg) {
     case 'agentDetail':
       renderAgentDetail(msg.data);
       break;
+  }
+}
+
+function updateTabTitle() {
+  const s = state.agentStats || {};
+  if (state.isRunning) {
+    document.title = `[RUNNING] Agente Orchestrator (${s.active || 0} active)`;
+  } else if (s.completed > 0) {
+    document.title = `[DONE] Agente Orchestrator`;
+  } else {
+    document.title = 'Agente Orchestrator';
   }
 }
 
@@ -146,6 +185,14 @@ function renderAgentTree() {
   }
 
   container.innerHTML = renderAgentNode(root);
+
+  // Bind click handlers via event delegation (no inline onclick — prevents XSS)
+  container.querySelectorAll('.agent-node[data-agent-id]').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectAgent(el.dataset.agentId);
+    });
+  });
 }
 
 function renderAgentNode(agent) {
@@ -161,13 +208,13 @@ function renderAgentNode(agent) {
   const elapsed = agent.startedAt ? formatElapsed(new Date(agent.startedAt), agent.completedAt ? new Date(agent.completedAt) : null) : '';
   const spinnerClass = agent.status === 'running' ? ' spinner' : '';
 
-  let html = `<div class="agent-node tier-${agent.tier}${isSelected ? ' selected' : ''}" data-agent-id="${agent.id}" onclick="selectAgent('${agent.id}')">`;
+  let html = `<div class="agent-node tier-${escapeAttr(agent.tier)}${isSelected ? ' selected' : ''}" data-agent-id="${escapeAttr(agent.id)}">`;
   html += `<div class="agent-node-header">`;
   html += `<span class="agent-tier-icon">${tierIcon}</span>`;
-  html += `<span class="agent-name">${agent.name}</span>`;
-  html += `<span class="agent-model ${agent.model}">${agent.model}</span>`;
-  html += `<span class="agent-status status-${agent.status}"><span class="${spinnerClass}">${icon}</span> ${agent.status.toUpperCase()}</span>`;
-  if (elapsed) html += `<span class="agent-time">${elapsed}</span>`;
+  html += `<span class="agent-name">${escapeHtml(agent.name)}</span>`;
+  html += `<span class="agent-model ${escapeAttr(agent.model)}">${escapeHtml(agent.model)}</span>`;
+  html += `<span class="agent-status status-${escapeAttr(agent.status)}"><span class="${spinnerClass}">${icon}</span> ${escapeHtml(agent.status.toUpperCase())}</span>`;
+  if (elapsed) html += `<span class="agent-time">${escapeHtml(elapsed)}</span>`;
   html += `</div>`;
 
   if (agent.currentTask) {
@@ -231,9 +278,9 @@ function renderTaskPanel() {
     const assigneeName = assignee ? assignee.label || assignee.name : '';
 
     return `<div class="task-item">
-      <span class="task-status-icon ${colorCls}">${icon}</span>
-      <span class="task-title" title="${escapeHtml(t.description)}">${escapeHtml(t.title)}</span>
-      <span class="task-priority priority-${t.priority}">${t.priority}</span>
+      <span class="task-status-icon ${escapeAttr(colorCls)}">${icon}</span>
+      <span class="task-title" title="${escapeAttr(t.description)}">${escapeHtml(t.title)}</span>
+      <span class="task-priority priority-${escapeAttr(t.priority)}">${escapeHtml(t.priority)}</span>
       ${assigneeName ? `<span class="task-assignee">${escapeHtml(assigneeName)}</span>` : ''}
     </div>`;
   }).join('');
@@ -250,6 +297,9 @@ function renderEventLog() {
     container.innerHTML = '<div class="empty-state">Waiting for events...</div>';
     return;
   }
+
+  // Check if user is scrolled near the bottom before re-rendering
+  const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 50;
 
   const typeIcons = {
     'agent:spawn': '▶', 'agent:complete': '✓', 'agent:error': '✗', 'agent:output': '│',
@@ -288,15 +338,17 @@ function renderEventLog() {
       default: message = JSON.stringify(data).slice(0, 80);
     }
 
-    return `<div class="event-item ${cls}">
-      <span class="event-time">${time}</span>
+    return `<div class="event-item ${escapeAttr(cls)}">
+      <span class="event-time">${escapeHtml(time)}</span>
       <span class="event-icon">${icon}</span>
       <span class="event-message">${escapeHtml(message)}</span>
     </div>`;
   }).join('');
 
-  // Auto-scroll to bottom
-  container.scrollTop = container.scrollHeight;
+  // Only auto-scroll if user was already at the bottom
+  if (isAtBottom) {
+    container.scrollTop = container.scrollHeight;
+  }
 }
 
 function renderFooter() {
@@ -337,12 +389,12 @@ function renderAgentDetail(agent) {
   // Meta badges
   const meta = document.getElementById('detailMeta');
   meta.innerHTML = `
-    <span class="detail-badge" style="color: var(--tier-${agent.tier}); border-color: var(--tier-${agent.tier});">
-      ${agent.tier.toUpperCase()}
+    <span class="detail-badge" style="color: var(--tier-${escapeAttr(agent.tier)}); border-color: var(--tier-${escapeAttr(agent.tier)});">
+      ${escapeHtml(agent.tier.toUpperCase())}
     </span>
-    <span class="detail-badge agent-model ${agent.model}">${agent.model}</span>
-    <span class="detail-badge status-${agent.status}">${agent.status.toUpperCase()}</span>
-    ${agent.startedAt ? `<span class="detail-badge">${formatElapsed(new Date(agent.startedAt), agent.completedAt ? new Date(agent.completedAt) : null)}</span>` : ''}
+    <span class="detail-badge agent-model ${escapeAttr(agent.model)}">${escapeHtml(agent.model)}</span>
+    <span class="detail-badge status-${escapeAttr(agent.status)}">${escapeHtml(agent.status.toUpperCase())}</span>
+    ${agent.startedAt ? `<span class="detail-badge">${escapeHtml(formatElapsed(new Date(agent.startedAt), agent.completedAt ? new Date(agent.completedAt) : null))}</span>` : ''}
   `;
 
   // Current task
@@ -405,12 +457,14 @@ function renderAgentDetail(agent) {
     filesEl.innerHTML = '';
   }
 
-  // Error
+  // Error — use dedicated container to prevent accumulation
+  const errorContainer = document.getElementById('detailError');
   if (agent.error) {
-    const errorDiv = document.createElement('div');
-    errorDiv.style.cssText = 'padding:8px 12px;background:var(--danger-glow);border:1px solid var(--danger);border-radius:4px;margin-top:12px;color:var(--danger);font-size:12px';
-    errorDiv.textContent = `Error: ${agent.error}`;
-    document.getElementById('detailStats').after(errorDiv);
+    errorContainer.style.display = '';
+    errorContainer.textContent = `Error: ${agent.error}`;
+  } else {
+    errorContainer.style.display = 'none';
+    errorContainer.textContent = '';
   }
 }
 
@@ -437,7 +491,12 @@ function formatElapsed(start, end) {
 
 function escapeHtml(s) {
   if (!s) return '';
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function escapeAttr(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 // ─── Elapsed Timer ───────────────────────────────────────────────────

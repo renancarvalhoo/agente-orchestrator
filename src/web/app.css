@@ -191,6 +191,9 @@ header .version { color: var(--text-muted); font-size: 11px; margin-left: 8px; }
   padding: 12px 16px;
 }
 
+/* Firefox scrollbar */
+.panel-content { scrollbar-width: thin; scrollbar-color: var(--border) var(--bg-primary); }
+/* Webkit scrollbar */
 .panel-content::-webkit-scrollbar { width: 6px; }
 .panel-content::-webkit-scrollbar-track { background: var(--bg-primary); }
 .panel-content::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }

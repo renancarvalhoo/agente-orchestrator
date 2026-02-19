@@ -2,42 +2,33 @@
  * Claude Code Plugin Integration.
  *
  * Generates the .claude/agents/ directory structure so that the Agente Orchestrator
- * can be used directly from within Claude Code via the Task tool.
+ * agents can be used from within Claude Code via the Task tool.
  *
- * When installed as a plugin, Claude Code will automatically discover these agents
- * and use them via the Task tool when appropriate.
+ * Claude Code expects .md files in .claude/agents/ where the file content
+ * IS the agent's system prompt (no YAML frontmatter).
  */
 
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
+import { writeFileSync, mkdirSync, existsSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { ROLE_TEMPLATES } from '../config/roles.js';
-import type { AgentRole } from '../types.js';
 
 const AGENT_DIR = '.claude/agents';
 
-interface AgentManifest {
-  name: string;
-  role: AgentRole;
-  filename: string;
-  description: string;
-  model: string;
-  tools: string[];
-  systemPrompt: string;
-}
+/**
+ * Generate the agent markdown file content.
+ * Claude Code reads the entire file as the agent prompt.
+ * The filename becomes the agent name.
+ */
+function generateAgentMarkdown(
+  name: string,
+  description: string,
+  systemPrompt: string,
+): string {
+  return `# ${name}
 
-function generateAgentMarkdown(manifest: AgentManifest): string {
-  return `---
-name: ${manifest.name}
-model: ${manifest.model}
-tools:
-${manifest.tools.map((t) => `  - ${t}`).join('\n')}
----
+${description}
 
-# ${manifest.name}
-
-${manifest.description}
-
-${manifest.systemPrompt}
+${systemPrompt}
 `;
 }
 
@@ -54,17 +45,12 @@ export function installAgents(projectDir: string): string[] {
     const filename = `agente-${role}.md`;
     const filepath = join(agentDir, filename);
 
-    const manifest: AgentManifest = {
-      name: `Agente ${template.name}`,
-      role: role as AgentRole,
-      filename,
-      description: template.description,
-      model: template.model,
-      tools: template.tools,
-      systemPrompt: template.systemPrompt,
-    };
+    const content = generateAgentMarkdown(
+      `Agente ${template.name}`,
+      template.description,
+      template.systemPrompt,
+    );
 
-    const content = generateAgentMarkdown(manifest);
     writeFileSync(filepath, content, 'utf-8');
     installedFiles.push(filepath);
   }
@@ -73,7 +59,6 @@ export function installAgents(projectDir: string): string[] {
 }
 
 export function uninstallAgents(projectDir: string): string[] {
-  const { unlinkSync } = require('fs') as typeof import('fs');
   const agentDir = join(projectDir, AGENT_DIR);
   const removedFiles: string[] = [];
 
@@ -93,16 +78,17 @@ export function uninstallAgents(projectDir: string): string[] {
 }
 
 /**
- * Generate the --agents JSON flag value for the Claude CLI.
- * This allows running the full team via a single claude invocation:
+ * Generate agents JSON for programmatic use with the Claude Agent SDK.
  *
- *   claude --agents "$(agente agents-json)"
+ * Usage with SDK:
+ *   import { query } from '@anthropic-ai/claude-agent-sdk';
+ *   const agents = JSON.parse(agentsJson);
+ *   for await (const msg of query({ prompt: '...', options: { agents } })) { ... }
  */
 export function generateAgentsJSON(): string {
   const agents: Record<string, {
     description: string;
     prompt: string;
-    tools: string[];
     model: string;
   }> = {};
 
@@ -110,7 +96,6 @@ export function generateAgentsJSON(): string {
     agents[`agente-${role}`] = {
       description: `${template.description} Use proactively for ${role} tasks.`,
       prompt: template.systemPrompt,
-      tools: template.tools,
       model: template.model,
     };
   }
