@@ -1,0 +1,29 @@
+# Agente Orchestrator Configuration
+# This file defines the default team configuration.
+
+team:
+  name: "Full Development Team"
+  maxConcurrentAgents: 5
+
+# Agent model overrides (optional)
+# Override the default model for specific roles
+models:
+  cto: opus
+  architect: opus
+  tech-lead: sonnet
+  qa-lead: sonnet
+  developer: sonnet
+  tester: sonnet
+  researcher: sonnet
+  uat: sonnet
+  code-reviewer: sonnet
+  research-lead: sonnet
+
+# Maximum turns per agent (optional)
+maxTurns:
+  default: 50
+  cto: 30
+  researcher: 80
+
+# Budget limit in USD (optional)
+# maxBudgetUsd: 10.00
